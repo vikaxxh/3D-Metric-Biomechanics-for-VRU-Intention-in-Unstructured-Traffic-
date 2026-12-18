@@ -307,8 +307,9 @@ def generate_benchmark_dataset(
 
 
 if __name__ == "__main__":
+    default_out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchmark_data")
     generate_benchmark_dataset(
-        output_root="/home/vikash/Desktop/sk/data/benchmark_data",
+        output_root=default_out,
         num_train=120,
         num_val=30,
         num_test=50,
