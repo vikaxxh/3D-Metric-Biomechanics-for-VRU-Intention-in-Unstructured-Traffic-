@@ -64,6 +64,7 @@ class ClothingOcclusionAwareGater(nn.Module):
         torso_orientation_features: torch.Tensor = None,
         confidence_scores: torch.Tensor = None, # (B, T, 15) joint confidence
         p_train_mask_lower: float = 0.0,        # Training-time lower limb dropout
+        p_train_hallucinate_lower: float = 0.0, # Training-time high-confidence hallucination corruption
         simulate_clothing_occlusion: bool = False,
     ) -> dict:
         """
@@ -72,6 +73,8 @@ class ClothingOcclusionAwareGater(nn.Module):
             torso_orientation_features: Optional (B, T, 6) [theta_pitch, theta_roll, u_y, u_z]
             confidence_scores: Optional (B, T, 15) detection confidences from MMPose
             p_train_mask_lower: float probability of dropping lower limbs during training
+            p_train_hallucinate_lower: float probability of corrupting lower limbs while keeping
+                confidence high (prevents reliance on oracle low-confidence flags)
             simulate_clothing_occlusion: if True, sets lower confidence to 0 (saree drape)
         Returns:
             dict containing:
@@ -104,11 +107,17 @@ class ClothingOcclusionAwareGater(nn.Module):
         else:
             lower_conf = torch.ones(B, T, 1, device=device)
 
-        # Training-time lower limb masking
+        # Training-time lower limb dropout
         if self.training and p_train_mask_lower > 0.0:
             mask = (torch.rand(B, 1, 1, device=device) > p_train_mask_lower).float()
             lower_joints = lower_joints * mask
             lower_conf = lower_conf * mask
+
+        # Training-time non-oracle hallucination: corrupt lower kinematics with high confidence
+        if self.training and p_train_hallucinate_lower > 0.0:
+            halluc_mask = (torch.rand(B, 1, 1, device=device) < p_train_hallucinate_lower).float()
+            noise = torch.randn_like(lower_joints) * 0.25
+            lower_joints = lower_joints + halluc_mask * noise
 
         # 4. Feature Encoding
         h_upper = self.upper_encoder(upper_input) # (B, T, D)

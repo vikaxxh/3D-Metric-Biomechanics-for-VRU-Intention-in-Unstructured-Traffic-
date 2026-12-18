@@ -1,11 +1,13 @@
-# Stage 1: Waymo 3D Metric Biomechanics Pretraining Configuration
+# Stage 1: Synthetic Waymo-Format 3D Metric Biomechanics Pretraining Configuration
+# NOTE: data/benchmark_data/waymo contains synthetic 3D kinematic trajectories from
+# data/synthetic_benchmark_gen.py until real Waymo Open Dataset / Waymo-3DSkelMo files are supplied.
 experiment_name: "waymo_3d_pretrain"
 seed: 42
 device: "cpu"
 
 model:
   embed_dim: 128
-  num_temporal_layers: 4
+  num_temporal_layers: 3
   num_heads: 4
   dropout: 0.1
 

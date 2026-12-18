@@ -58,46 +58,65 @@ class IDDPeDAdapter:
         return len(self.samples)
 
     def parse_file(self, fpath: str) -> Optional[Dict[str, Any]]:
-        """Parses a single IDD-PeD annotation file."""
+        """Parses a single IDD-PeD annotation file (.json or .npz)."""
         try:
             if fpath.endswith(".json"):
                 with open(fpath, "r") as f:
                     raw = json.load(f)
                 kpts_17 = np.array(raw["keypoints_2d"], dtype=np.float32)
-                bboxes = np.array(raw.get("bboxes_2d", []), dtype=np.float32)
-                seq_id = raw.get("sequence_id", os.path.basename(fpath))
-                track_id = raw.get("track_id", 0)
+                bboxes = np.array(raw.get("bboxes_2d", np.zeros((len(kpts_17), 4), dtype=np.float32)), dtype=np.float32)
+                seq_id = str(raw.get("sequence_id", os.path.basename(fpath)))
+                track_id = str(raw.get("track_id", 0))
                 behaviors = raw.get("behavioral_attributes", {})
-                lane_present = raw.get("lane_markings_present", False)
-                traffic_light = raw.get("traffic_light_present", False)
+                lane_present = bool(raw.get("lane_markings_present", False))
+                traffic_light = bool(raw.get("traffic_light_present", False))
+                has_intention_label = "intention_label" in raw
+                raw_intention_label = int(raw["intention_label"]) if has_intention_label else 0
+                cross_pt = int(raw.get("crossing_point", -1))
+                frames = np.array(raw.get("frames", np.arange(len(kpts_17))), dtype=np.int64)
+                has_pose = np.array(raw.get("has_pose", np.ones(len(kpts_17), dtype=bool)), dtype=bool)
+                num_posed = int(raw.get("num_posed_frames", int(has_pose.sum())))
+                img_w = float(raw.get("width", 1920.0))
+                img_h = float(raw.get("height", 1080.0))
             elif fpath.endswith(".npz"):
                 data = np.load(fpath, allow_pickle=True)
                 kpts_17 = data["keypoints_2d"].astype(np.float32)
-                bboxes = data.get("bboxes_2d", np.zeros((len(kpts_17), 4), dtype=np.float32))
-                seq_id = str(data.get("sequence_id", os.path.basename(fpath)))
-                track_id = int(data.get("track_id", 0))
-                behaviors = dict(data.get("behavioral_attributes", {}).item()) if "behavioral_attributes" in data else {}
-                lane_present = bool(data.get("lane_markings_present", False))
-                traffic_light = bool(data.get("traffic_light_present", False))
+                bboxes = data["bboxes_2d"].astype(np.float32) if "bboxes_2d" in data else np.zeros((len(kpts_17), 4), dtype=np.float32)
+                seq_id = str(data["sequence_id"].item() if hasattr(data["sequence_id"], "item") else data["sequence_id"]) if "sequence_id" in data else os.path.basename(fpath)
+                raw_tid = data["track_id"].item() if ("track_id" in data and hasattr(data["track_id"], "item")) else (data["track_id"] if "track_id" in data else 0)
+                track_id = str(raw_tid)
+                if "behavioral_attributes" in data:
+                    beh_val = data["behavioral_attributes"]
+                    behaviors = dict(beh_val.item()) if hasattr(beh_val, "item") else dict(beh_val)
+                else:
+                    behaviors = {}
+                lane_present = bool(data["lane_markings_present"]) if "lane_markings_present" in data else False
+                traffic_light = bool(data["traffic_light_present"]) if "traffic_light_present" in data else False
+                has_intention_label = "intention_label" in data
+                raw_intention_label = int(data["intention_label"]) if has_intention_label else 0
+                cross_pt = int(data["crossing_point"]) if "crossing_point" in data else -1
+                frames = data["frames"].astype(np.int64) if "frames" in data else np.arange(len(kpts_17), dtype=np.int64)
+                has_pose = data["has_pose"].astype(bool) if "has_pose" in data else np.ones(len(kpts_17), dtype=bool)
+                num_posed = int(data["num_posed_frames"]) if "num_posed_frames" in data else int(has_pose.sum())
+                img_w = float(data["width"]) if "width" in data else 1920.0
+                img_h = float(data["height"]) if "height" in data else 1080.0
             else:
                 return None
 
             # Convert 17 COCO joints to 15 Canonical joints (2D pixels / normalized)
             canonical_2d = coco_to_canonical(kpts_17)
 
-            # Determine binary intention label (prefer human annotation in npz)
-            if "intention_label" in data:
-                intention_label = int(data["intention_label"])
+            cross_attr = behaviors.get("crossing_behavior", "N/A")
+            # Determine binary intention label (prefer explicit human annotation)
+            if has_intention_label:
+                intention_label = raw_intention_label
             else:
-                cross_attr = behaviors.get("crossing_behavior", "N/A")
                 intention_label = CROSSING_LABELS_MAP.get(cross_attr, 0)
-
-            cross_pt = int(data.get("crossing_point", -1))
 
             # Fine-grained behavior flags
             is_weaving = behaviors.get("traffic_interaction") == "WTT"
             is_looking_over_shoulder = behaviors.get("attention_indicators") == "LOS"
-            is_sprinting = behaviors.get("pedestrian_activity") == "Sprinting"
+            is_sprinting = behaviors.get("pedestrian_activity") in ("Sprinting", "MS")
 
             return {
                 "dataset": "idd_ped",
@@ -105,6 +124,10 @@ class IDDPeDAdapter:
                 "track_id": track_id,
                 "poses_2d": canonical_2d,
                 "bboxes_2d": bboxes,
+                "frames": frames,
+                "has_pose": has_pose,
+                "num_posed_frames": num_posed,
+                "image_size": (img_w, img_h),
                 "behaviors": behaviors,
                 "crossing_attribute": cross_attr,
                 "intention_label": intention_label,

@@ -21,11 +21,13 @@ training:
   learning_rate: 0.0003
   weight_decay: 0.0001
   epochs: 12
+  cv_mode: "leave_one_group_set_out" # LOGO-CV across gp_set_0002, 0004, 0006, 0007
+  cv_fold: "all"
   pretrained_checkpoint: "checkpoints/waymo_pretrain_best.pt"
   save_checkpoint: "checkpoints/idd_transfer_best.pt"
 
 data:
   waymo_train_dir: "data/benchmark_data/waymo/train"
   idd_ped_train_dir: "data/real_data/idd_ped/train"
-  idd_ped_val_dir: "data/real_data/idd_ped/test"
+  idd_ped_val_dir: "" # Leave empty for LOGO-CV; setting equal to idd_ped_test_dir raises ValueError
   idd_ped_test_dir: "data/real_data/idd_ped/test"

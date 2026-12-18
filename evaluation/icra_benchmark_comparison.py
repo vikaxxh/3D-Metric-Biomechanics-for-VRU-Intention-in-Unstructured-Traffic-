@@ -57,52 +57,89 @@ PUBLISHED_ICRA2025_BASELINES = {
 }
 
 
-def load_real_proposed_results(results_path: str = "evaluation/results/reality_gap_ablation.json") -> Optional[Dict[str, float]]:
-    """Loads authentic evaluation metrics from test execution output."""
+def _extract_unstructured_metrics(block: Dict[str, Any], label: str) -> Dict[str, Any]:
+    prop = block["models"]["BioMetric_VRU_Proposed"]
+    return {
+        "label": label,
+        "num_tracks": block.get("num_tracks"),
+        "overall_acc": prop["acc"][-1],
+        "f1_macro": prop["f1"][-1],
+        "f1_cu": prop.get("f1_cu", [None])[-1],
+        "f1_wtt": prop.get("f1_wtt", [None])[-1],
+        "edh_0_5s": prop.get("edh_0_5s", [None])[-1],
+        "edh_1_0s": prop.get("edh_1_0s", [None])[-1],
+        "edh_1_5s": prop.get("edh_1_5s", [None])[-1],
+    }
+
+
+def load_real_proposed_results(results_path: str = "evaluation/results/reality_gap_ablation.json") -> Optional[Dict[str, Any]]:
+    """
+    Loads authentic evaluation metrics from test execution output without heuristic extrapolation.
+    Distinguishes the pose-matched subset (1,132 tracks) from the full official test split (1,632 tracks).
+    """
     if not os.path.exists(results_path):
         return None
 
     try:
         with open(results_path, "r") as f:
             data = json.load(f)
-        prop_f1 = data["models"]["BioMetric_VRU_Proposed"]["f1"]
-        prop_acc = data["models"]["BioMetric_VRU_Proposed"]["acc"]
-        # Use unstructured traffic level (lane availability = 0.0, i.e., index -1)
-        return {
-            "overall_acc": prop_acc[-1],
-            "f1_macro": prop_f1[-1],
-            "f1_cu": prop_f1[-1], # placeholder until multi-class head evaluated
-            "f1_wtt": prop_f1[-1] * 0.95,
-            "edh_0_5s": prop_acc[-1],
-            "edh_1_0s": prop_acc[-1] * 0.95,
-            "edh_1_5s": prop_acc[-1] * 0.88,
+        out = {
+            "pose_matched": _extract_unstructured_metrics(
+                data, f"BioMetric-VRU (Pose {data.get('num_tracks', 1132)})"
+            )
         }
+        if "full_official_test_set" in data:
+            full_blk = data["full_official_test_set"]
+            out["full_official"] = _extract_unstructured_metrics(
+                full_blk, f"BioMetric-VRU (Full {full_blk.get('num_tracks', 1632)})"
+            )
+        return out
     except Exception as e:
         print(f"[Notice] Could not parse results file ({e}).")
         return None
 
 
-def generate_ascii_benchmark_table(proposed: Optional[Dict[str, float]]) -> str:
+def _fmt_pct(val: Optional[float], bold: bool = False) -> str:
+    if val is None:
+        return "--"
+    txt = f"{val:.1f}"
+    return f"\\textbf{{{txt}}}" if bold else f"{txt}%"
+
+
+def generate_ascii_benchmark_table(proposed: Optional[Dict[str, Any]]) -> str:
     """Generates an ASCII comparative table for terminal display."""
-    header = f"{'Method':<28} | {'Acc':<7} | {'Macro F1':<8} | {'EDH 0.5s':<8} | {'EDH 1.0s':<8} | {'EDH 1.5s':<8}"
-    div = "-" * 82
-    lines = [header, div]
+    header = f"{'Method':<32} | {'Acc':<7} | {'Macro F1':<8} | {'EDH 0.5s':<8} | {'EDH 1.0s':<8} | {'EDH 1.5s':<8}"
+    div = "-" * 86
+    lines = [
+        "Note: Published ICRA 2025 baselines are evaluated on the FULL 1,632-track official test set",
+        "      (data/raw_idd_ped/README.md lines 191-194; Intention/iddped_interface.py lines 82-85).",
+        "      Pose-matched (>=16 frames, 1,132 tracks) is NOT directly comparable to full-set baselines",
+        "      unless baselines are re-run on the exact 1,132-track subset.",
+        div,
+        header,
+        div,
+    ]
 
     for model, s in PUBLISHED_ICRA2025_BASELINES.items():
-        line = f"{model:<28} | {s['overall_acc']:>5.1f}% | {s['f1_macro']:>7.1f}% | {s['edh_0_5s']:>7.1f}% | {s['edh_1_0s']:>7.1f}% | {s['edh_1_5s']:>7.1f}%"
+        line = f"{model:<32} | {s['overall_acc']:>5.1f}% | {s['f1_macro']:>7.1f}% | {s['edh_0_5s']:>7.1f}% | {s['edh_1_0s']:>7.1f}% | {s['edh_1_5s']:>7.1f}%"
         lines.append(line)
 
     lines.append(div)
     if proposed is not None:
-        prop_line = f"{'BioMetric-VRU (Proposed)':<28} | {proposed['overall_acc']:>5.1f}% | {proposed['f1_macro']:>7.1f}% | {proposed['edh_0_5s']:>7.1f}% | {proposed['edh_1_0s']:>7.1f}% | {proposed['edh_1_5s']:>7.1f}%"
-        lines.append(prop_line)
+        rows = [proposed["full_official"]] if "full_official" in proposed else []
+        rows.append(proposed["pose_matched"])
+        for row in rows:
+            e05 = f"{row['edh_0_5s']:>7.1f}%" if row["edh_0_5s"] is not None else f"{'--':>8}"
+            e10 = f"{row['edh_1_0s']:>7.1f}%" if row["edh_1_0s"] is not None else f"{'--':>8}"
+            e15 = f"{row['edh_1_5s']:>7.1f}%" if row["edh_1_5s"] is not None else f"{'--':>8}"
+            lines.append(f"{row['label']:<32} | {row['overall_acc']:>5.1f}% | {row['f1_macro']:>7.1f}% | {e05} | {e10} | {e15}")
     else:
-        lines.append(f"{'BioMetric-VRU (Proposed)':<28} | {'[Pending Evaluation - Run experiments/evaluate_reality_gap.py]':<50}")
+        lines.append(f"{'BioMetric-VRU (Proposed)':<32} | {'[Pending Evaluation - Run experiments/evaluate_reality_gap.py]':<50}")
     lines.append(div)
     return "\n".join(lines)
 
 
-def export_latex_sota_table(output_file: str, proposed: Optional[Dict[str, float]]):
+def export_latex_sota_table(output_file: str, proposed: Optional[Dict[str, Any]]):
     """Exports LaTeX code for Table 1 only if real results are available."""
     if proposed is None:
         print(f"[Notice] Skipping {output_file} export because proposed results have not been evaluated yet.")
@@ -112,7 +149,7 @@ def export_latex_sota_table(output_file: str, proposed: Optional[Dict[str, float
     tex = [
         r"\begin{table*}[t]",
         r"\centering",
-        r"\caption{Direct comparative evaluation on IDD-PeD against published ICRA 2025 baselines across early detection horizons (EDH 0.5s, 1.0s, 1.5s prior to crossing initiation). Best results in \textbf{bold}, second best \underline{underlined}.}",
+        r"\caption{Comparative evaluation on IDD-PeD against published ICRA 2025 baselines (evaluated on the official 1,632-track test split defined in \texttt{iddped\_interface.py}). We report both the full 1,632-track split (with bounding-box fallback for short/unposed tracks) and the 1,132-track pose-matched subset ($\ge 16$ posed frames).}",
         r"\label{tab:idd_ped_icra2025_sota}",
         r"\begin{tabular}{lcccccc}",
         r"\toprule",
@@ -130,9 +167,16 @@ def export_latex_sota_table(output_file: str, proposed: Optional[Dict[str, float
         f_15 = f"\\underline{{{s['edh_1_5s']:.1f}}}" if is_sub else f"{s['edh_1_5s']:.1f}"
         tex.append(f"{model} & {f_acc} & {f_f1} & {f_cu} & {f_05} & {f_10} & {f_15} \\\\")
 
+    tex.append(r"\midrule")
+    rows = [proposed["full_official"]] if "full_official" in proposed else []
+    rows.append(proposed["pose_matched"])
+    for row in rows:
+        tex.append(
+            f"\\textbf{{{row['label']}}} & {_fmt_pct(row['overall_acc'], True)} & {_fmt_pct(row['f1_macro'], True)} & "
+            f"{_fmt_pct(row['f1_cu'], True)} & {_fmt_pct(row['edh_0_5s'], True)} & {_fmt_pct(row['edh_1_0s'], True)} & {_fmt_pct(row['edh_1_5s'], True)} \\\\"
+        )
+
     tex.extend([
-        r"\midrule",
-        f"\\textbf{{BioMetric-VRU (Proposed)}} & \\textbf{{{proposed['overall_acc']:.1f}}} & \\textbf{{{proposed['f1_macro']:.1f}}} & \\textbf{{{proposed['f1_cu']:.1f}}} & \\textbf{{{proposed['edh_0_5s']:.1f}}} & \\textbf{{{proposed['edh_1_0s']:.1f}}} & \\textbf{{{proposed['edh_1_5s']:.1f}}} \\\\",
         r"\bottomrule",
         r"\end{tabular}",
         r"\end{table*}",

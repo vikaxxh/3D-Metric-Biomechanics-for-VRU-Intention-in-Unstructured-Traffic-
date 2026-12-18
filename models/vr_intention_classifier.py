@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from models.cross_domain_bridge import CrossDomainBridge
 from models.context_encoder import VisualContextEncoder
-from models.ego_motion_compensator import IntrinsicTorsoFrameNormalizer
+from models.ego_motion_compensator import IntrinsicTorsoFrameNormalizer, CameraGravityEstimator
 from models.clothing_occlusion_gater import ClothingOcclusionAwareGater
 
 
@@ -34,6 +34,7 @@ class VRUIntentionClassifier(nn.Module):
 
         self.bridge = CrossDomainBridge(embed_dim=embed_dim)
         self.context_encoder = VisualContextEncoder(embed_dim=embed_dim)
+        self.gravity_estimator = CameraGravityEstimator()
         self.intrinsic_norm = IntrinsicTorsoFrameNormalizer()
         self.clothing_gater = ClothingOcclusionAwareGater(embed_dim=embed_dim)
 
@@ -73,6 +74,61 @@ class VRUIntentionClassifier(nn.Module):
             nn.ReLU() # TTC is strictly non-negative
         )
 
+    def _encode_biomech_stream(
+        self,
+        poses_3d: torch.Tensor,
+        use_intrinsic_torso: bool,
+        use_gravity_alignment: bool,
+        use_clothing_gater: bool,
+        confidence_scores: torch.Tensor = None,
+        p_train_mask_lower: float = 0.0,
+        p_train_hallucinate_lower: float = 0.0,
+        simulate_clothing_occlusion: bool = False,
+    ) -> tuple:
+        """Shared biomechanical encoding (gravity-aligned intrinsic torso + STGNN + attire gater)."""
+        pred_gravity = None
+        if use_intrinsic_torso:
+            if use_gravity_alignment:
+                pred_gravity = self.gravity_estimator(poses_3d)
+            norm_out = self.intrinsic_norm(
+                poses_3d,
+                gravity_vec=pred_gravity,
+                use_gravity_alignment=use_gravity_alignment,
+            )
+            poses_in = norm_out["intrinsic_poses_3d"]
+            torso_orient = norm_out["torso_orientation_features"]
+        else:
+            pelvis_pos = poses_3d[:, :, 8:9, :]
+            poses_in = poses_3d - pelvis_pos
+            torso_orient = torch.zeros(poses_in.size(0), poses_in.size(1), 6, device=poses_in.device, dtype=poses_in.dtype)
+
+        z_backbone = self.bridge.biomech_backbone(poses_in) # (B, embed_dim)
+
+        if use_clothing_gater:
+            gate_out = self.clothing_gater(
+                poses_in,
+                torso_orientation_features=torso_orient,
+                confidence_scores=confidence_scores,
+                p_train_mask_lower=p_train_mask_lower,
+                p_train_hallucinate_lower=p_train_hallucinate_lower,
+                simulate_clothing_occlusion=simulate_clothing_occlusion,
+            )
+            z_gated_seq = gate_out["z_kinematic_fused"].mean(dim=1) # (B, embed_dim)
+            z_bio = 0.5 * z_backbone + 0.5 * z_gated_seq
+            gate_alpha_upper = gate_out["upper_weight"]
+        else:
+            # Ablation: static unweighted average without dynamic gating
+            u_joints = poses_in[:, :, :8, :].reshape(poses_in.size(0), poses_in.size(1), -1)
+            u_in = torch.cat([u_joints, torso_orient], dim=-1)
+            l_joints = poses_in[:, :, 8:, :].reshape(poses_in.size(0), poses_in.size(1), -1)
+            z_upper = self.clothing_gater.upper_encoder(u_in)
+            z_lower = self.clothing_gater.lower_encoder(l_joints)
+            z_unweighted = 0.5 * (z_upper + z_lower).mean(dim=1) # (B, embed_dim)
+            z_bio = 0.5 * z_backbone + 0.5 * z_unweighted
+            gate_alpha_upper = torch.full((poses_in.size(0), poses_in.size(1), 1), 0.5, device=poses_in.device, dtype=poses_in.dtype)
+
+        return z_bio, gate_alpha_upper, pred_gravity
+
     def forward(
         self,
         domain: str = "idd_ped", # "waymo" or "idd_ped"
@@ -80,57 +136,41 @@ class VRUIntentionClassifier(nn.Module):
         poses_2d: torch.Tensor = None,
         bboxes: torch.Tensor = None,
         infra_cues: torch.Tensor = None,
+        confidence_scores: torch.Tensor = None,
+        pose_valid_mask: torch.Tensor = None, # (B,) bool: False triggers box-only fallback
+        p_train_mask_lower: float = 0.0,
+        p_train_hallucinate_lower: float = 0.0,
+        simulate_clothing_occlusion: bool = False,
         force_lane_dropout: bool = False,
         use_intrinsic_torso: bool = True,
+        use_gravity_alignment: bool = True,
         use_clothing_gater: bool = True,
         disable_biomechanics: bool = False,
         disable_visual_context: bool = False,
     ) -> dict:
         """
-        Multi-stream forward pass with explicit ablation controls.
+        Multi-stream forward pass with explicit ablation controls and box-only fallback.
         """
         lift_outputs = None
-        gate_alpha_upper = None
 
         # 1. Extract Biomechanical Stream
         if domain == "waymo":
-            if use_intrinsic_torso and poses_3d is not None:
-                norm_out = self.intrinsic_norm(poses_3d)
-                poses_in = norm_out["intrinsic_poses_3d"]
-            else:
-                poses_in = poses_3d
-            z_bio = self.bridge.process_source_waymo(poses_in)
+            poses_3d_src = poses_3d
         else:
             # IDD-PeD: Lift 2D -> 3D
             lift_outputs = self.bridge.lifter(poses_2d)
-            lifted_3d = lift_outputs["pred_poses_3d_global"]
+            poses_3d_src = lift_outputs["pred_poses_3d_global"]
 
-            torso_orient = None
-            if use_intrinsic_torso:
-                norm_out = self.intrinsic_norm(lifted_3d)
-                poses_in = norm_out["intrinsic_poses_3d"]
-                torso_orient = norm_out["torso_orientation_features"]
-            else:
-                # Ablation: raw camera-frame (vulnerable to pitch / camera shake)
-                pelvis_pos = lifted_3d[:, :, 8:9, :]
-                poses_in = lifted_3d - pelvis_pos
-                torso_orient = torch.zeros(poses_in.size(0), poses_in.size(1), 6, device=poses_in.device)
-
-            z_backbone = self.bridge.biomech_backbone(poses_in)
-
-            if use_clothing_gater:
-                gate_out = self.clothing_gater(poses_in, torso_orientation_features=torso_orient)
-                z_bio = 0.5 * z_backbone + 0.5 * gate_out["z_kinematic_fused"]
-                gate_alpha_upper = gate_out["upper_weight"]
-            else:
-                # Ablation: static unweighted average without dynamic gating
-                u_joints = poses_in[:, :, :8, :].reshape(poses_in.size(0), poses_in.size(1), -1)
-                u_in = torch.cat([u_joints, torso_orient], dim=-1)
-                z_upper = self.clothing_gater.upper_encoder(u_in)
-                z_lower = self.clothing_gater.lower_encoder(poses_in[:, :, 8:, :].reshape(poses_in.size(0), poses_in.size(1), -1))
-                z_unweighted = 0.5 * (z_upper + z_lower)
-                z_bio = 0.5 * z_backbone + 0.5 * z_unweighted
-                gate_alpha_upper = torch.full((poses_in.size(0), poses_in.size(1), 1), 0.5, device=poses_in.device)
+        z_bio, gate_alpha_upper, pred_gravity = self._encode_biomech_stream(
+            poses_3d=poses_3d_src,
+            use_intrinsic_torso=use_intrinsic_torso,
+            use_gravity_alignment=use_gravity_alignment,
+            use_clothing_gater=use_clothing_gater,
+            confidence_scores=confidence_scores,
+            p_train_mask_lower=p_train_mask_lower,
+            p_train_hallucinate_lower=p_train_hallucinate_lower,
+            simulate_clothing_occlusion=simulate_clothing_occlusion,
+        )
 
         # 2. Extract Visual Context Stream
         if bboxes is not None and not disable_visual_context:
@@ -138,7 +178,7 @@ class VRUIntentionClassifier(nn.Module):
         else:
             z_ctx = torch.zeros_like(z_bio)
 
-        # 3. Dynamic Reliability Gating
+        # 3. Dynamic Reliability Gating (with box-only fallback for unposed/short tracks)
         if disable_biomechanics:
             alpha = torch.zeros((z_bio.size(0), 1), device=z_bio.device)
             z_fused = z_ctx
@@ -148,6 +188,9 @@ class VRUIntentionClassifier(nn.Module):
         else:
             gate_input = torch.cat([z_bio, z_ctx], dim=-1)
             alpha = self.reliability_gate(gate_input)
+            if pose_valid_mask is not None:
+                valid = pose_valid_mask.view(-1, 1).to(dtype=alpha.dtype, device=alpha.device)
+                alpha = alpha * valid
             z_fused = alpha * z_bio + (1.0 - alpha) * z_ctx
 
         z_fused = self.fusion_norm(z_fused)
@@ -164,6 +207,7 @@ class VRUIntentionClassifier(nn.Module):
             "pred_ttc": pred_ttc,
             "reliability_alpha": alpha,
             "gate_alpha_upper": gate_alpha_upper,
+            "pred_gravity": pred_gravity,
             "z_bio": z_bio,
             "z_ctx": z_ctx,
             "z_fused": z_fused,

@@ -20,4 +20,5 @@ ablation:
 evaluation:
   checkpoint_proposed: "checkpoints/idd_transfer_best.pt"
   idd_ped_test_dir: "data/real_data/idd_ped/test"
+  idd_ped_full_test_dir: "data/real_data/idd_ped_full/test"
   output_results_json: "evaluation/results/reality_gap_ablation.json"

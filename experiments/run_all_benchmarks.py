@@ -17,7 +17,14 @@ from data.synthetic_benchmark_gen import generate_benchmark_dataset
 from experiments.train_waymo_pretrain import train_waymo_stage1
 from experiments.train_idd_transfer import train_idd_stage2
 from experiments.evaluate_reality_gap import run_reality_gap_evaluation
-from visualization.plot_reality_gap_curves import plot_reality_gap_curves
+from experiments.evaluate_clothing_pothole_ablation import run_clothing_and_pothole_ablations
+from evaluation.icra_benchmark_comparison import (
+    load_real_proposed_results,
+    generate_ascii_benchmark_table,
+    export_latex_sota_table,
+    export_latex_stress_test_table,
+)
+from visualization.plot_reality_gap_curves import plot_all_figures
 from visualization.plot_biomech_skeletons import plot_3d_skeleton_comparison
 
 
@@ -46,11 +53,22 @@ def main():
 
     # 4. Stage 3: Reality Gap Ablation Evaluation
     print("\n[Step 4] Executing Stage 3: Controlled Infrastructure Dropout Ablation...")
-    results = run_reality_gap_evaluation("configs/ablation_lane_dropout.yaml")
+    run_reality_gap_evaluation("configs/ablation_lane_dropout.yaml")
 
-    # 5. Visualizations & Paper Figures
-    print("\n[Step 5] Generating Publication-Grade Figures (PNG & PDF)...")
-    plot_reality_gap_curves()
+    # 5. Stage 4: Clothing Occlusion & Pothole Pitch Ablation
+    print("\n[Step 5] Executing Stage 4: Traditional Attire & Pothole Pitch Ablation...")
+    run_clothing_and_pothole_ablations("configs/ablation_clothing_potholes.yaml")
+
+    # 6. ICRA 2025 Benchmark Comparison & LaTeX Tables
+    print("\n[Step 6] Generating Benchmark Comparison & LaTeX Tables...")
+    real_prop = load_real_proposed_results()
+    print(generate_ascii_benchmark_table(real_prop))
+    export_latex_sota_table("evaluation/results/table_icra_sota.tex", real_prop)
+    export_latex_stress_test_table("evaluation/results/clothing_pothole_ablation.json", "evaluation/results/table_stress_tests.tex")
+
+    # 7. Visualizations & Paper Figures
+    print("\n[Step 7] Generating Publication-Grade Figures (PNG & PDF)...")
+    plot_all_figures()
     plot_3d_skeleton_comparison()
 
     elapsed = time.time() - start_time

@@ -62,7 +62,7 @@ class MultiKernelMMDLoss(nn.Module):
         total1 = total.unsqueeze(1).expand(int(total.size(0)), int(total.size(0)), int(total.size(1)))
         l2_distance = ((total0 - total1) ** 2).sum(2)
 
-        bandwidth = torch.sum(l2_distance.data) / (n_samples ** 2 - n_samples)
+        bandwidth = torch.sum(l2_distance.data) / max(n_samples ** 2 - n_samples, 1)
         bandwidth /= self.kernel_mul ** (self.kernel_num // 2)
         bandwidth_list = [bandwidth * (self.kernel_mul ** i) for i in range(self.kernel_num)]
 
@@ -70,11 +70,14 @@ class MultiKernelMMDLoss(nn.Module):
         return sum(kernel_val)
 
     def forward(self, source: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        batch_size = int(source.size()[0])
+        n_source = int(source.size(0))
+        n_target = int(target.size(0))
+        if n_source == 0 or n_target == 0:
+            return source.new_tensor(0.0)
         kernels = self.gaussian_kernel(source, target)
-        XX = kernels[:batch_size, :batch_size]
-        YY = kernels[batch_size:, batch_size:]
-        XY = kernels[:batch_size, batch_size:]
-        YX = kernels[batch_size:, :batch_size]
-        loss = torch.mean(XX + YY - XY - YX)
+        XX = kernels[:n_source, :n_source]
+        YY = kernels[n_source:, n_source:]
+        XY = kernels[:n_source, n_source:]
+        YX = kernels[n_source:, :n_source]
+        loss = XX.mean() + YY.mean() - XY.mean() - YX.mean()
         return torch.clamp(loss, min=0.0)

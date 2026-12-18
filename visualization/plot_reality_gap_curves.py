@@ -129,7 +129,10 @@ def plot_clothing_and_pothole_ablation(
 
     pitch_deg = data["pothole_pitch_experiment"]["pitch_angles_deg"]
     f1_prop_pitch = data["pothole_pitch_experiment"]["proposed_intrinsic_torso_f1"]
+    f1_uncorr_pitch = data["pothole_pitch_experiment"].get("uncorrected_torso_pitch_f1")
     f1_base_pitch = data["pothole_pitch_experiment"]["baseline_camera_frame_f1"]
+
+    halluc = data.get("adversarial_hallucinated_attire_experiment")
 
     apply_ieee_style()
     os.makedirs(output_dir, exist_ok=True)
@@ -143,9 +146,11 @@ def plot_clothing_and_pothole_ablation(
     # 1. Attire Occlusion Resilience (F1 Score)
     ax1 = axes[0]
     ax1.plot(occ_rates, f1_base_occ, "o--", color=color_base, label="Baseline (Ungated)")
-    ax1.plot(occ_rates, f1_prop_occ, "s-", color=color_prop, label="Proposed (Gated)")
+    ax1.plot(occ_rates, f1_prop_occ, "s-", color=color_prop, label="Proposed (Oracle Dropout)")
+    if halluc:
+        ax1.plot(occ_rates, halluc["proposed_upper_gated_f1"], "d-.", color="#7570b3", label="Proposed (High-Conf Hallucinated)")
     ax1.fill_between(occ_rates, f1_base_occ, f1_prop_occ, color=color_prop, alpha=0.15, label="Attire Resilience Gap")
-    ax1.set_xlabel("Lower-Limb Occlusion (%)\n(Pants $\\rightarrow$ Flowing Saree/Kurta)")
+    ax1.set_xlabel("Lower-Limb Occlusion / Corruption (%)\n(Normal $\\rightarrow$ Occluded / Hallucinated)")
     ax1.set_ylabel("Macro $F_1$ Score (%)")
     ax1.set_title("(a) Traditional Attire Occlusion F1")
     ax1.grid(True, linestyle=":", alpha=0.6)
@@ -153,9 +158,11 @@ def plot_clothing_and_pothole_ablation(
 
     # 2. Dynamic Gating Behavior
     ax2 = axes[1]
-    ax2.plot(occ_rates, alpha_weights, "D-", color=color_gate, linewidth=2.5, label="Learned $\\alpha_{\\text{upper}}$ Weight")
+    ax2.plot(occ_rates, alpha_weights, "D-", color=color_gate, linewidth=2.5, label="Oracle Dropout $\\alpha_{\\text{upper}}$")
+    if halluc:
+        ax2.plot(occ_rates, halluc["alpha_upper_weights"], "^--", color="#7570b3", linewidth=2.0, label="Hallucinated $\\alpha_{\\text{upper}}$")
     ax2.axhline(0.5, color="gray", linestyle="--", alpha=0.7, label="Balanced (50/50)")
-    ax2.set_xlabel("Lower-Limb Occlusion (%)\n(0% = Full Stride $\\rightarrow$ 100% = Masked)")
+    ax2.set_xlabel("Lower-Limb Occlusion / Corruption (%)\n(0% = Full Stride $\\rightarrow$ 100% = Masked)")
     ax2.set_ylabel("Upper-Body Reliance Weight ($\\alpha_{\\text{upper}}$)")
     ax2.set_title("(b) Postural Gate Attention Shift")
     ax2.grid(True, linestyle=":", alpha=0.6)
@@ -164,7 +171,9 @@ def plot_clothing_and_pothole_ablation(
     # 3. Pothole / Vehicle Pitch Shock Invariance
     ax3 = axes[2]
     ax3.plot(pitch_deg, f1_base_pitch, "^--", color=color_base, label="Camera-Frame Baseline")
-    ax3.plot(pitch_deg, f1_prop_pitch, "s-", color=color_prop, label="Intrinsic Torso Frame (Ours)")
+    if f1_uncorr_pitch:
+        ax3.plot(pitch_deg, f1_uncorr_pitch, "x:", color="#e7298a", label="Uncorrected Torso Pitch")
+    ax3.plot(pitch_deg, f1_prop_pitch, "s-", color=color_prop, label="Gravity-Aligned Torso (Ours)")
     ax3.fill_between(pitch_deg, f1_base_pitch, f1_prop_pitch, color=color_prop, alpha=0.15, label="Pitch Invariance Margin")
     ax3.set_xlabel(r"Vehicle Pitch Perturbation (Degrees)" "\n" r"(0$^\circ$ Smooth $\rightarrow$ 12$^\circ$ Pothole/Speed Bump)")
     ax3.set_ylabel("Macro $F_1$ Score (%)")
